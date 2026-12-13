@@ -243,6 +243,10 @@ public enum SessionEvent: Sendable {
     /// The Apple media UDP receive socket was opened.
     case appleMediaUDPStarted(localPort: UInt16)
 
+    /// The Mac already has a High Performance viewer. This connection gets
+    /// no video, so the viewer should use Standard directly.
+    case appleMediaInUse
+
     /// A TCP control stream chunk observed after accepting Apple's media stream.
     case appleMediaControlRecord(encryptedLength: Int, encryptedPrefix: Data, plaintextPrefix: Data?, decryptError: String?)
 
@@ -485,6 +489,7 @@ public actor TransportSession {
     // destabilized the bootstrap the scaling was meant to protect.
     private var sentAppleMediaStreamConfiguration = false
     private var sentAppleMediaServerConfiguration = false
+    private var appleMediaInUse = false
     private var sentAppleMediaPostAcceptEncodings = false
     private var sentAppleMediaPostAcceptViewerInfo = false
     private var sentAppleMediaPostAnswerViewerInfo = false
@@ -4215,6 +4220,7 @@ public actor TransportSession {
     }
 
     private func handleAppleMediaStreamOfferPayload(_ offerData: Data) async throws {
+        guard !appleMediaInUse else { return }
         var offerReader = MessageReader(data: offerData)
         let offer = try AppleMediaStreamOffer(reader: &offerReader)
         if !isAppleMediaComCryptionTransition(offer.rawPayload) {
@@ -5044,7 +5050,7 @@ public actor TransportSession {
     }
 
     private func sendAppleMediaServerConfigurationIfNeeded() async throws {
-        guard !sentAppleMediaServerConfiguration else { return }
+        guard !appleMediaInUse, !sentAppleMediaServerConfiguration else { return }
 
         let configuration = try appleMediaServerConfigurationMessage()
         if rateControlEnabled, appleMediaRateController == nil {
@@ -5274,6 +5280,20 @@ public actor TransportSession {
     private func handleAppleAVCServerMediaMessageIfPresent(_ payload: Data) async throws -> Bool {
         guard let message = findAppleAVCMediaMessage(in: payload) else { return false }
         guard message.messageType == 1 else { return false }
+
+        // A Mac with an active High Performance viewer replies with this
+        // short, portless encoding-1010 record before the ordinary offers.
+        // Match the observed reply exactly: an unfamiliar port layout or a
+        // display reconfiguration alone is not evidence of contention.
+        if requestAppleMediaStream, appleMediaGenerationTracker.generation == 0,
+           message.body == Data([0, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]) {
+            if !appleMediaInUse {
+                appleMediaInUse = true
+                continuation?.yield(.appleMediaInUse)
+            }
+            return true
+        }
+        guard !appleMediaInUse else { return true }
 
         let isPasswordOnlyBootstrap = !acceptedAppleMediaStream
             && stateMachine.selectedSecurityType == .vncAuthentication

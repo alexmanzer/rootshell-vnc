@@ -2187,6 +2187,10 @@ public final class VNCSession {
         case .appleMediaControlRecord:
             break
 
+        case .appleMediaInUse:
+            guard transportSession === transport, !intentionallyDisconnected else { return }
+            failBecauseHighPerformanceIsInUse()
+
         case .disconnected:
             handleDisconnected()
         }
@@ -3700,6 +3704,22 @@ public final class VNCSession {
         automaticRecoveryDeclined = true
         connectionState = .failed(String(
             localized: "The remote video stream could not start after \(attempts) attempts. Try again, or switch this connection to Standard mode.",
+            bundle: .module))
+    }
+
+    /// Ends the connection as failed. The busy transport never offers video,
+    /// and a reconnect in High Performance would meet the same reply.
+    private func failBecauseHighPerformanceIsInUse() {
+        logger.info("High Performance is already in use on this Mac")
+        let transport = transportSession
+        cleanupTransport(clearCredentials: false)
+        Task { await transport?.disconnect() }
+        automaticRecoveryDeclined = true
+        let error = VNCProtocolError.protocolViolation("High Performance is already in use on this Mac")
+        lastError = error
+        diagnostics.lastError = error
+        connectionState = .failed(String(
+            localized: "High Performance is already in use. Try connecting in Standard mode.",
             bundle: .module))
     }
 

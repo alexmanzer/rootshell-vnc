@@ -111,6 +111,60 @@ final class TransportSessionScriptedTests: XCTestCase {
         await session.disconnect()
     }
 
+    func testBusyMacReportsOnceAndStartsNoMedia() async throws {
+        var serverBytes = ProtocolVersion.apple.wireBytes()
+        serverBytes.append(contentsOf: [1, SecurityType.vncAuthentication.rawValue])
+        serverBytes.append(Data(repeating: 0x5a, count: 16))
+        serverBytes.append(contentsOf: [0, 0, 0, 0])
+        serverBytes.append(Self.appleServerInitMessage(width: 2880, height: 1800, name: "Busy Mac"))
+        serverBytes.append(Self.appleSessionActionAdvertisement(
+            allowedActions: 0x0000_000f, machineName: "Busy Mac"))
+        serverBytes.append(contentsOf: [0x00, 0x50, 0x00, 0x01, 0x00, 0x00])
+        serverBytes.append(Data(repeating: 0, count: 76))
+
+        let fixture = try LoopbackRFBFixture(serverBytes: serverBytes)
+        defer { fixture.close() }
+        let session = TransportSession(
+            host: "127.0.0.1",
+            port: fixture.port,
+            password: "vnc-password",
+            preferredEncodings: [.appleH264, .mediaStreamOffer, .serverDisplayInfo, .raw],
+            requestsVirtualDisplays: true)
+        try await session.connect()
+
+        let header = Self.rectangleHeader(
+            x: 0, y: 0, width: 0, height: 0, encoding: Encoding.appleH264.rawValue)
+        let busy = Data([0, 16, 0, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1])
+        // Real Macs can follow the refusal with an ordinary, port-bearing
+        // message 1. It must not start media.
+        var mediaMessageOne = Data(repeating: 0, count: 36)
+        mediaMessageOne[1] = 1
+        mediaMessageOne[3] = 1
+        mediaMessageOne[8] = UInt8(fixture.port >> 8)
+        mediaMessageOne[9] = UInt8(fixture.port & 0xff)
+        mediaMessageOne[14] = UInt8(fixture.port >> 8)
+        mediaMessageOne[15] = UInt8(fixture.port & 0xff)
+        try fixture.sendServerBytes(Self.framebufferUpdate([(header, busy)]))
+        try fixture.sendServerBytes(Self.framebufferUpdate([(header, busy)]))
+        try fixture.sendServerBytes(Self.framebufferUpdate([
+            (header, Data([0, UInt8(mediaMessageOne.count)]) + mediaMessageOne)
+        ]))
+
+        let seen = LockedEventCounts()
+        _ = await Self.withTimeout(seconds: 1) {
+            for await event in session.events {
+                switch event {
+                case .appleMediaInUse: seen.add(inUse: 1, media: 0)
+                case .mediaStreamOffer, .appleMediaUDPStarted: seen.add(inUse: 0, media: 1)
+                default: break
+                }
+            }
+        }
+        await session.disconnect()
+        XCTAssertEqual(seen.inUse, 1)
+        XCTAssertEqual(seen.media, 0)
+    }
+
     func testPasswordOnlyHighPerformanceRequestsConsoleWhenDirectConnectIsUnavailable() async throws {
         let encodings: [Encoding] = [
             .appleH264, .mediaStreamOffer, .serverDisplayInfo, .raw,
@@ -2181,6 +2235,21 @@ final class TransportSessionScriptedTests: XCTestCase {
             return first
         }
     }
+}
+
+private final class LockedEventCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts = (inUse: 0, media: 0)
+
+    func add(inUse: Int, media: Int) {
+        lock.withLock {
+            counts.inUse += inUse
+            counts.media += media
+        }
+    }
+
+    var inUse: Int { lock.withLock { counts.inUse } }
+    var media: Int { lock.withLock { counts.media } }
 }
 
 private final class LockedResizeSettledStates: @unchecked Sendable {
