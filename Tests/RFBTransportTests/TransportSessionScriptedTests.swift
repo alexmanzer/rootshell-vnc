@@ -871,9 +871,12 @@ final class TransportSessionScriptedTests: XCTestCase {
     }
 
     func testHighPerformanceAnswersAnnouncedSessionQuestionAfterAccountLogin() async throws {
+        let peer = AppleDHTestPeer.rfc2409Group1
         var script = ProtocolVersion.apple.wireBytes()
-        script.append(contentsOf: [1, SecurityType.none.rawValue])
+        script.append(contentsOf: [1, SecurityType.apple30.rawValue])
+        script.append(peer.challenge())
         script.append(contentsOf: [0, 0, 0, 0])
+        // 0x56 is a Mac whose screen another user owns.
         script.append(Self.appleServerInitMessage(
             width: 1920, height: 1080, name: "Shared Mac", flags: 0x56))
         script.append(Self.appleSessionActionAdvertisement(
@@ -886,16 +889,22 @@ final class TransportSessionScriptedTests: XCTestCase {
         let session = TransportSession(
             host: "127.0.0.1",
             port: fixture.port,
-            password: "",
+            password: "account-password",
+            username: "account",
             preferredEncodings: [.appleH264, .mediaStreamOffer, .serverDisplayInfo, .raw])
         try await session.connect()
 
         var expected = Data([0xc1])
         expected.append(Self.appleConsoleSessionSelectionMessage(action: 1))
-        let handshakeBytes = ProtocolVersion.apple.wireBytes().count + 1
-        let captured = await fixture.waitForClientBytes(atLeast: handshakeBytes + expected.count)
+        let bytesBeforeClientInit = ProtocolVersion.apple.wireBytes().count
+            + 1 // selected Apple DH security type
+            + 128 + peer.keyLength // encrypted credentials + client public key
+        let captured = await fixture.waitForClientBytes(atLeast: bytesBeforeClientInit + expected.count)
+        let sent = try XCTUnwrap(captured)
+        let login = Data(sent.dropFirst(bytesBeforeClientInit - 128 - peer.keyLength).prefix(128 + peer.keyLength))
+        XCTAssertEqual(peer.credentials(fromResponse: login)?.username, "account")
         XCTAssertEqual(
-            Data(try XCTUnwrap(captured).dropFirst(handshakeBytes).prefix(expected.count)),
+            Data(sent.dropFirst(bytesBeforeClientInit).prefix(expected.count)),
             expected)
         await session.disconnect()
     }
