@@ -670,6 +670,53 @@ final class TransportSessionScriptedTests: XCTestCase {
         await session.disconnect()
     }
 
+    /// A Mac answers the first request with a desktop size or a cursor
+    /// alone. An incremental request after that returns only what changes.
+    func testRequestsStayFullUntilPixelContentArrives() async throws {
+        let connection = ScriptedRFBConnection()
+        var script = Data("RFB 003.008\n".utf8)
+        script.append(contentsOf: [1, SecurityType.none.rawValue])
+        script.append(contentsOf: [0, 0, 0, 0])
+        script.append(Self.serverInitMessage(width: 1024, height: 768, name: "scripted"))
+        await connection.enqueueServerBytes(script)
+        let session = TransportSession(
+            host: "scripted.test", port: 5900, password: "",
+            preferredEncodings: [.copyRect, .raw], connection: connection)
+        try await session.connect()
+        let handshake = await connection.sentBytes().count
+
+        func deliver(_ rect: Data, payload: Data = Data()) async throws {
+            await connection.enqueueServerBytes(Self.framebufferUpdate([(rect, payload)]))
+            _ = await Self.withTimeout(seconds: 5) {
+                for await event in session.events {
+                    if case .framebufferUpdate = event { return }
+                }
+            }
+            try await session.finishFramebufferUpdate()
+        }
+        func request(incremental: Bool) -> Data {
+            ClientMessage.framebufferUpdateRequest(
+                incremental: incremental, x: 0, y: 0, width: 1024, height: 768).serialize()
+        }
+
+        // A desktop size of the same size carries no pixels.
+        try await deliver(Self.rectangleHeader(
+            x: 0, y: 0, width: 1024, height: 768, encoding: Encoding.desktopSize.rawValue))
+        // Pixels arrive: from here on requests are incremental.
+        try await deliver(
+            Self.rectangleHeader(x: 0, y: 0, width: 2, height: 1, encoding: Encoding.raw.rawValue),
+            payload: Data((1...8).map(UInt8.init)))
+        // Another desktop size makes the next request full again.
+        try await deliver(Self.rectangleHeader(
+            x: 0, y: 0, width: 1024, height: 768, encoding: Encoding.desktopSize.rawValue))
+
+        let sent = await connection.sentBytes()
+        XCTAssertEqual(
+            Data(sent.dropFirst(handshake)),
+            request(incremental: false) + request(incremental: true) + request(incremental: false))
+        await session.disconnect()
+    }
+
     func testZeroSizedServerInitRecoversThroughDesktopSizeOnSameConnection() async throws {
         let connection = ScriptedRFBConnection()
         var script = ProtocolVersion.v3_8.wireBytes()
@@ -713,13 +760,14 @@ final class TransportSessionScriptedTests: XCTestCase {
         XCTAssertEqual(resized, true)
 
         try await session.finishFramebufferUpdate()
-        let incrementalRequest = ClientMessage.framebufferUpdateRequest(
-            incremental: true,
+        // No pixels have arrived for the new size, so the request is full.
+        let fullRequest = ClientMessage.framebufferUpdateRequest(
+            incremental: false,
             x: 0, y: 0, width: width, height: height).serialize()
         let sentPositiveRequest = await Self.waitUntil {
             let bytes = await connection.sentBytes()
-            return bytes.suffix(incrementalRequest.count)
-                .elementsEqual(incrementalRequest)
+            return bytes.suffix(fullRequest.count)
+                .elementsEqual(fullRequest)
         }
         XCTAssertTrue(sentPositiveRequest)
         await session.disconnect()
@@ -970,8 +1018,9 @@ final class TransportSessionScriptedTests: XCTestCase {
 
         try await session.finishFramebufferUpdate()
         let sentPositiveRequest = await Self.waitUntil {
+            // No pixels have arrived for the new size, so the request is full.
             let request = ClientMessage.framebufferUpdateRequest(
-                incremental: true,
+                incremental: false,
                 x: 0, y: 0, width: 1280, height: 720).serialize()
             let bytes = await connection.sentBytes()
             return bytes.suffix(request.count).elementsEqual(request)

@@ -489,6 +489,12 @@ public actor TransportSession {
     // destabilized the bootstrap the scaling was meant to protect.
     private var sentAppleMediaStreamConfiguration = false
     private var sentAppleMediaServerConfiguration = false
+    /// True until an update with pixel content arrives, from connecting and
+    /// again from each desktop size announcement. Outside High Performance
+    /// the next one-shot request is then not incremental. A Mac answers the
+    /// first request with a cursor or a desktop size alone, and an
+    /// incremental request after that returns only what changes on the screen.
+    private var fullFramebufferOwed = true
     private var appleMediaInUse = false
     private var sentAppleMediaPostAcceptEncodings = false
     private var sentAppleMediaPostAcceptViewerInfo = false
@@ -897,6 +903,7 @@ public actor TransportSession {
         terminalDisconnectHandled = false
         handshakeComplete = false
         framebufferBytesReceived = 0
+        fullFramebufferOwed = true
         framebufferUpdateCount = 0
         framebufferRectCount = 0
         framebufferEncodingTraffic = [:]
@@ -1499,7 +1506,10 @@ public actor TransportSession {
 
         guard deferredUpdateRequest else { return }
         deferredUpdateRequest = false
-        try await requestFramebufferUpdate(incremental: true)
+        // A High Performance session gets its pixels as video, never as
+        // update content, so it always asks incrementally.
+        let needsFullFramebuffer = fullFramebufferOwed && !requestAppleMediaStream
+        try await requestFramebufferUpdate(incremental: !needsFullFramebuffer)
     }
 
     /// Dynamic Resolution belongs to High Performance. Standard sessions keep
@@ -2601,6 +2611,12 @@ public actor TransportSession {
                     replacingLayout: true)
             }
             continuation?.yield(.appleDisplayLayout(classicAppleDisplayLayout))
+        }
+
+        if rectsWithData.contains(where: { $0.0.encoding.isFramebufferContent }) {
+            fullFramebufferOwed = false
+        } else if pendingResize != nil {
+            fullFramebufferOwed = true
         }
 
         let receivedPortableFullFrame = rectsWithData.contains(where: { rect, _ in
@@ -4212,7 +4228,9 @@ public actor TransportSession {
         }
         // Match the ordinary framebuffer path's single-update credit. The
         // consumer applies cursor/layout metadata, then finishFramebufferUpdate
-        // sends the next encrypted incremental request.
+        // sends the next encrypted incremental request. This channel carries
+        // no screen pixels, so none are owed on it.
+        fullFramebufferOwed = false
         unacknowledgedUpdates += 1
         deferredUpdateRequest = true
         continuation?.yield(.framebufferUpdate(rectsWithData))
