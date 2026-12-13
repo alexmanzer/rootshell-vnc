@@ -49,15 +49,18 @@ public struct DHAuthenticator: Authenticator, Sendable {
               prime % 2 == 1,
               g > 1,
               g < prime else {
-            throw VNCProtocolError.protocolViolation("Apple DH parameters are invalid")
+            log.error("Apple DH parameters are invalid")
+            throw VNCProtocolError.insecureKeyExchange
         }
         guard serverPublicKey > 1, serverPublicKey < prime - 1 else {
-            throw VNCProtocolError.protocolViolation("Apple DH server public key is invalid")
+            log.error("Apple DH server public key is invalid")
+            throw VNCProtocolError.insecureKeyExchange
         }
         // Last, as it is the costly check. Without it a composite modulus
         // can fix the shared secret whatever the private key is.
         guard Self.isSafePrime(prime) else {
-            throw VNCProtocolError.protocolViolation("Apple DH modulus is not a safe prime")
+            log.error("Apple DH modulus is not a safe prime")
+            throw VNCProtocolError.insecureKeyExchange
         }
 
         log.debug("Received server prime and public key")
@@ -162,9 +165,7 @@ public struct DHAuthenticator: Authenticator, Sendable {
 
     private static func validateKeyLength(_ keyLength: Int) throws {
         guard supportedKeyLengths.contains(keyLength) else {
-            throw VNCProtocolError.protocolViolation(
-                "Apple DH key length must be between \(supportedKeyLengths.lowerBound) "
-                    + "and \(supportedKeyLengths.upperBound) bytes")
+            throw VNCProtocolError.insecureKeyExchange
         }
     }
 

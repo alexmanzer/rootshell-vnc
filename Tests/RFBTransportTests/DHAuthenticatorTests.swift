@@ -18,7 +18,7 @@ final class DHAuthenticatorTests: XCTestCase {
 
     func testRejectsUnsupportedKeyLengthsBeforeReadingParameterBuffers() async {
         for keyLength in [UInt16(63), 513, .max] {
-            await assertProtocolViolation(
+            await assertInsecureKeyExchange(
                 for: header(generator: 2, keyLength: keyLength))
         }
     }
@@ -27,15 +27,15 @@ final class DHAuthenticatorTests: XCTestCase {
         var challenge = header(generator: 2, keyLength: 64)
         challenge.append(padded(23))
         challenge.append(padded(8))
-        await assertProtocolViolation(for: challenge)
+        await assertInsecureKeyExchange(for: challenge)
     }
 
     func testRejectsAnInvalidGeneratorBeforeComputingTheSharedSecret() async {
-        await assertProtocolViolation(for: peer.challenge(generator: 1))
+        await assertInsecureKeyExchange(for: peer.challenge(generator: 1))
     }
 
     func testRejectsServerPublicKeyAtModulusMinusOne() async {
-        await assertProtocolViolation(
+        await assertInsecureKeyExchange(
             for: peer.challenge(publicKey: peer.padded(peer.modulus - 1)))
     }
 
@@ -45,11 +45,11 @@ final class DHAuthenticatorTests: XCTestCase {
         var challenge = header(generator: 2, keyLength: 64)
         challenge.append(Data(repeating: 0xff, count: 64))
         challenge.append(Data((0..<64).map { $0 % 32 == 0 ? 0x80 : 0 }))
-        await assertProtocolViolation(for: challenge)
+        await assertInsecureKeyExchange(for: challenge)
     }
 
     func testRejectsAPrimeModulusThatIsNotSafe() async {
-        await assertProtocolViolation(for: AppleDHTestPeer.primeThatIsNotSafe.challenge())
+        await assertInsecureKeyExchange(for: AppleDHTestPeer.primeThatIsNotSafe.challenge())
     }
 
     func testKnownGroupIsASafePrime() {
@@ -91,7 +91,7 @@ final class DHAuthenticatorTests: XCTestCase {
         return data
     }
 
-    private func assertProtocolViolation(for challenge: Data) async {
+    private func assertInsecureKeyExchange(for challenge: Data) async {
         let connection = ScriptedRFBConnection()
         await connection.enqueueServerBytes(challenge)
         await connection.finishServerStream()
@@ -101,10 +101,7 @@ final class DHAuthenticatorTests: XCTestCase {
                 .authenticate(connection: connection)
             XCTFail("Expected invalid DH parameters to be rejected")
         } catch let error as VNCProtocolError {
-            guard case .protocolViolation = error else {
-                XCTFail("Expected protocolViolation, got \(error)")
-                return
-            }
+            XCTAssertEqual(error, .insecureKeyExchange)
         } catch {
             XCTFail("Expected VNCProtocolError, got \(error)")
         }

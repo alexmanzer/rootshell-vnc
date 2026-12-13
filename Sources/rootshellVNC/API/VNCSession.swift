@@ -3715,7 +3715,7 @@ public final class VNCSession {
         cleanupTransport(clearCredentials: false)
         Task { await transport?.disconnect() }
         automaticRecoveryDeclined = true
-        let error = VNCProtocolError.protocolViolation("High Performance is already in use on this Mac")
+        let error = VNCProtocolError.highPerformanceInUse
         lastError = error
         diagnostics.lastError = error
         connectionState = .failed(String(
@@ -3929,7 +3929,8 @@ public final class VNCSession {
         case .connectionClosed, .timeout, .ioError, .protocolViolation,
              .unexpectedMessage:
             return true
-        case .authenticationFailed, .securityPolicyViolation, .unsupportedVersion, .unsupportedEncoding:
+        case .authenticationFailed, .securityPolicyViolation, .unsupportedVersion, .unsupportedEncoding,
+             .insecureKeyExchange, .highPerformanceInUse:
             return false
         }
     }
