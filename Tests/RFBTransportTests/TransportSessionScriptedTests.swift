@@ -176,21 +176,18 @@ final class TransportSessionScriptedTests: XCTestCase {
         let encodings: [Encoding] = [
             .appleH264, .mediaStreamOffer, .serverDisplayInfo, .raw,
         ]
-        let keyLength = 16
+        let peer = AppleDHTestPeer.rfc2409Group1
+        let keyLength = peer.keyLength
         var serverBytes = ProtocolVersion.apple.wireBytes()
         serverBytes.append(contentsOf: [1, SecurityType.apple30.rawValue])
-        serverBytes.append(contentsOf: [0x00, 0x02, 0x00, UInt8(keyLength)])
-        var prime = Data(repeating: 0xff, count: keyLength)
-        prime[keyLength - 1] = 0x61 // 2^128 - 159, a 128-bit prime
-        serverBytes.append(prime)
-        var serverPublicKey = Data(repeating: 0, count: keyLength)
-        serverPublicKey[keyLength - 1] = 5
-        serverBytes.append(serverPublicKey)
+        serverBytes.append(peer.challenge())
         serverBytes.append(contentsOf: [0, 0, 0, 0]) // SecurityResult OK
+        // 0x52 is a Mac nobody else is using: no session question.
         serverBytes.append(Self.appleServerInitMessage(
             width: 1920,
             height: 1080,
-            name: "Keyed Mac"))
+            name: "Keyed Mac",
+            flags: 0x52))
 
         let fixture = try LoopbackRFBFixture(serverBytes: serverBytes)
         defer { fixture.close() }
