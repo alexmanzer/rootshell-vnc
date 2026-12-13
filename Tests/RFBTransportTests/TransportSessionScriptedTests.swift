@@ -816,6 +816,36 @@ final class TransportSessionScriptedTests: XCTestCase {
         await session.disconnect()
     }
 
+    func testHighPerformanceAnswersAnnouncedSessionQuestionAfterAccountLogin() async throws {
+        var script = ProtocolVersion.apple.wireBytes()
+        script.append(contentsOf: [1, SecurityType.none.rawValue])
+        script.append(contentsOf: [0, 0, 0, 0])
+        script.append(Self.appleServerInitMessage(
+            width: 1920, height: 1080, name: "Shared Mac", flags: 0x56))
+        script.append(Self.appleSessionActionAdvertisement(
+            allowedActions: 0x7, machineName: "Someone"))
+        script.append(contentsOf: [0x00, 0x50, 0x00, 0x01, 0x00, 0x00])
+        script.append(Data(repeating: 0, count: 76))
+        let fixture = try LoopbackRFBFixture(serverBytes: script)
+        defer { fixture.close() }
+
+        let session = TransportSession(
+            host: "127.0.0.1",
+            port: fixture.port,
+            password: "",
+            preferredEncodings: [.appleH264, .mediaStreamOffer, .serverDisplayInfo, .raw])
+        try await session.connect()
+
+        var expected = Data([0xc1])
+        expected.append(Self.appleConsoleSessionSelectionMessage(action: 1))
+        let handshakeBytes = ProtocolVersion.apple.wireBytes().count + 1
+        let captured = await fixture.waitForClientBytes(atLeast: handshakeBytes + expected.count)
+        XCTAssertEqual(
+            Data(try XCTUnwrap(captured).dropFirst(handshakeBytes).prefix(expected.count)),
+            expected)
+        await session.disconnect()
+    }
+
     func testDesktopSizeDoesNotSuppressAppleDisplayEventsInSameUpdate() async throws {
         let connection = ScriptedRFBConnection()
         var script = ProtocolVersion.apple.wireBytes()

@@ -1919,7 +1919,10 @@ public actor TransportSession {
         log.info("ServerInit: \(width)x\(height) '\(name)'")
 
         if requestAppleMediaStream {
-            if stateMachine.selectedSecurityType == .vncAuthentication {
+            // A Mac whose screen another user owns asks the session question
+            // after an account login too. Unread, it is taken for screen data.
+            if stateMachine.selectedSecurityType == .vncAuthentication
+                || appleServerCapabilities?.announcesSessionSelection == true {
                 try await selectPasswordOnlyAppleSession()
             }
         } else if let appleServerCapabilities {
